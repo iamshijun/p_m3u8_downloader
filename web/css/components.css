@@ -169,7 +169,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   z-index: 100;
 }
 .modal {
-  width: min(640px, 92vw);
+  width: min(880px, 94vw);  /* 批量导入的格式说明/错误明细较长: 640 太窄, 两侧留白换行太多 */
   max-height: 86vh;
   overflow-y: auto;
   background: var(--panel);
