@@ -225,3 +225,40 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .modal-result .ok   { color: var(--ok); }
 .modal-result .warn { color: var(--warn); }
 .modal-result .err  { color: var(--err); }
+
+/* 批量导入: 导入格式(列声明) + 字段 chips */
+.format-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.format-row label {
+  flex: 0 0 auto;
+  font-size: 13px;
+  color: var(--muted);
+}
+.format-row input {
+  flex: 1 1 auto;
+  font-family: var(--mono, monospace);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.chips .chip {
+  background: var(--ink);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 10px;
+  padding: 1px 8px;
+  font-size: 11px;
+  font-family: var(--mono, monospace);
+  cursor: pointer;
+}
+.chips .chip:hover {
+  color: var(--text);
+  border-color: var(--text);
+}

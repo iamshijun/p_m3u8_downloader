@@ -133,7 +133,15 @@
   <div class="modal-mask" id="importModal" style="display:none">
     <div class="modal">
       <h3>批量导入任务</h3>
-      <p class="hint">每行一个任务，格式：<code>文件名 URL</code>（空格分隔）。URL 须为 http/https 链接（本地路径亦可）。其余参数沿用当前表单设置（包括百度云盘上传选项里的 token/冲突策略等；本行的「文件名」作为每个任务的远程路径）。任一行校验未通过时不会提交，请先修正。</p>
+      <p class="hint">每行一个任务。列由下方「导入格式」决定（默认 <code>path url</code>）：<code>path</code> 是远程目录，<code>url</code> 是 M3U8 地址，两者必填；其余列为空时沿用当前表单设置（含上传 token / 冲突策略等）。列用空格或 Tab 分隔；含空格的值用双引号包裹（引号内支持 <code>\"</code> <code>\\</code> <code>\n</code> <code>\t</code>，空引号 <code>""</code> 表示跳过该列）。布尔列要关掉表单里的勾选须显式写 <code>false</code>；headers 不支持逐行指定，只取表单值（不同站点请分批导入）。任一行校验未通过时不会提交，请先修正。</p>
+      <p class="hint">「导出等待中」生成的 .txt 是默认 <code>path url</code> 两列：把格式框清空（或改成 <code>path url</code>）即可原样导回。</p>
+      <div class="format-row">
+        <label for="importFormat">导入格式（列声明）</label>
+        <input id="importFormat" type="text" placeholder="path url" />
+        <button type="button" class="secondary small" id="btnFormatReset" title="清空 = 默认 path url">恢复默认</button>
+      </div>
+      <div class="chips" id="importChips"></div>
+      <div class="modal-errors" id="importFormatError" style="display:none"></div>
       <div class="modal-toolbar">
         <button type="button" class="secondary small" id="btnImportFile">选择 .txt 文件</button>
         <input type="file" id="importFile" accept=".txt,text/plain" style="display:none" />

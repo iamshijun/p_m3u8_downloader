@@ -13,6 +13,10 @@ export const FORM_FIELDS = [
 
 const FORM_STORE_KEY = "m3u8_last_form";
 
+// 批量导入的「导入格式(列声明)」独立存一个 key (空串 = 默认 path url):
+// 它是「列布局」而不是某个任务的参数, 所以不并入 m3u8_last_form.
+export const FORMAT_STORE_KEY = "m3u8_import_format";
+
 // 读取单个字段的值 (兼容 checkbox / 普通输入)
 function getFieldValue(id) {
   const el = $(id);
@@ -55,4 +59,20 @@ export function restoreForm() {
   for (const id of FORM_FIELDS) {
     setFieldValue(id, data[id]);
   }
+}
+
+// 读回上次的导入格式; 没有历史时返回 null (空串 = 默认 path url)
+export function restoreImportFormat() {
+  try {
+    return localStorage.getItem(FORMAT_STORE_KEY);
+  } catch (e) {
+    return null;
+  }
+}
+
+// 记住导入格式 (输入即存; 导入成功后也保留)
+export function saveImportFormat(value) {
+  try {
+    localStorage.setItem(FORMAT_STORE_KEY, value);
+  } catch (e) { /* 隐私模式/超配额时忽略 */ }
 }

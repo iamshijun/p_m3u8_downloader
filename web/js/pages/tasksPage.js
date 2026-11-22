@@ -1,7 +1,8 @@
 // 业务编排: 表单收集 + 任务操作 (添加/取消/删除/刷新/清除)
 import { $, escapeHtml } from "../utils/dom.js";
-import { saveForm } from "../utils/storage.js";
+import { saveForm, restoreImportFormat, saveImportFormat } from "../utils/storage.js";
 import { validateM3u8Source, validateResolutionLimit } from "../utils/validate.js";
+import { FIELD_DEFS, parseImportText } from "../utils/importFormat.js";
 import { createTask, createBatchTasks, listTasks, cancelTask, cancelPendingTasks, removeTask } from "../api/client.js";
 import { taskCard } from "../components/taskCard.js";
 import { subscribe, unsubscribe, isSubscribed, setOnStreamClosed, setOnStatusChange } from "../components/eventStream.js";
@@ -248,48 +249,80 @@ async function cancelAllPending() {
 
 // ---- 批量导入 ----
 
-// 解析导入文本: 每行 "文件名 URL" (空白分隔), 格式/URL 不合法计入 errors
-// 有任何 errors 时 importTasks 不会提交请求 (必须先由用户修正)
-function parseImportText(text) {
-  const candidates = [];
-  const errors = [];
-  const lines = text.split(/\r?\n/);
-  lines.forEach((raw, idx) => {
-    const line = idx + 1;
-    const trimmed = raw.trim();
-    if (!trimmed) return;  // 空行跳过
-    const parts = trimmed.split(/\s+/);
-    if (parts.length !== 2) {
-      errors.push({ line, reason: "格式应为: 文件名 URL", text: trimmed });
-      return;
-    }
-    const [upload, url] = parts;
-    const urlError = validateM3u8Source(url);
-    if (urlError) {
-      errors.push({ line, field: "url", reason: urlError, text: trimmed });
-      return;
-    }
-    candidates.push({ line, upload, m3u8_input: url });
-  });
-  return { candidates, errors };
+// 每行任务的基线: 当前表单快照 + 上传选项.
+// path 由每行的声明列给出 (必填), 所以基线里不带 path;
+// 表单的远程目录不参与批量导入 (行内 path 整体替换它).
+function importBaseTask() {
+  return Object.assign({}, collectRequest(), { upload: collectUploadOptions() });
+}
+
+// 字段 chips: FIELD_DEFS 是唯一来源, 点击插入到光标处并自动补分隔符
+function renderImportChips() {
+  const box = $("importChips");
+  box.innerHTML = "";
+  for (const def of FIELD_DEFS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip";
+    chip.textContent = def.key;
+    chip.title = def.label + (def.required ? " (必填)" : "");
+    chip.addEventListener("click", () => insertImportField(def.key));
+    box.appendChild(chip);
+  }
+}
+
+function insertImportField(name) {
+  const input = $("importFormat");
+  const value = input.value;
+  // 只有输入框真的拿到焦点时 selectionStart 才代表光标; 否则(点 chip 时常见)追加到末尾
+  const focused = document.activeElement === input;
+  let pos = focused && input.selectionStart != null ? input.selectionStart : value.length;
+  // 光标落在词中间时退到词尾, 避免把已有字段名劈开
+  while (pos < value.length && !/[,，\s]/.test(value[pos])) pos++;
+  const left = value.slice(0, pos);
+  const right = value.slice(pos);
+  const sepLeft = left && !/[,，\s]$/.test(left) ? ", " : "";
+  const sepRight = right && !/^[,，\s]/.test(right) ? ", " : "";
+  input.value = left + sepLeft + name + sepRight + right;
+  const caret = (left + sepLeft + name).length;
+  input.setSelectionRange(caret, caret);
+  input.focus();
+  saveImportFormat(input.value);
+  updateImportPreview();
+}
+
+// 声明级错误显示在格式输入框下方 (行级错误仍在 #importErrors)
+function renderFormatError(declError) {
+  const box = $("importFormatError");
+  if (declError) {
+    box.textContent = "导入格式错误: " + declError;
+    box.style.display = "";
+  } else {
+    box.textContent = "";
+    box.style.display = "none";
+  }
 }
 
 // 更新弹窗中的有效/错误统计 + 错误明细, 并按校验结果开关"导入"按钮
 function updateImportPreview() {
-  const { candidates, errors } = parseImportText($("importText").value);
+  const { declError, tasks, errors, lineTokenCount } = parseImportText(
+    $("importText").value, $("importFormat").value, importBaseTask());
+  renderFormatError(declError);
+
   const bits = [];
-  if (candidates.length) {
-    bits.push(candidates.length + " 条有效");
-    // 批量导入的每行都会走上传 (远程路径 = 行首文件名): 提前告知 token 从哪来,
-    // 表单没填就只剩 .env 的 ACCESS_TOKEN 兜底 (没配则每行都会失败).
-    bits.push($("upload_token").value.trim() ? "token: 表单" : "token: 仅 .env 兜底");
+  if (tasks.length) {
+    bits.push(tasks.length + " 条有效");
+    // token 三态: 行内 > 表单 > .env 兜底 (行内 vs 表单由前端统计, 后端只收到合并后的值)
+    if (lineTokenCount) bits.push(`token: 行内 ${lineTokenCount} 行 + 表单`);
+    else bits.push($("upload_token").value.trim() ? "token: 表单" : "token: 仅 .env 兜底");
   }
   if (errors.length) bits.push(errors.length + " 条校验未通过");
   $("importPreview").textContent = bits.length ? bits.join("，") : "";
+
   const errBox = $("importErrors");
   if (errors.length) {
     errBox.innerHTML = errors.slice(0, 30)
-      .map(e => `<div>第 ${e.line} 行: ${escapeHtml(e.reason)}`
+      .map(e => `<div>第 ${e.line} 行${e.field ? " " + escapeHtml(e.field) : ""}: ${escapeHtml(e.reason)}`
         + (e.text ? ` — <code>${escapeHtml(e.text)}</code>` : "") + `</div>`).join("")
       + (errors.length > 30 ? `<div>... 另有 ${errors.length - 30} 条</div>` : "");
     errBox.style.display = "";
@@ -297,10 +330,12 @@ function updateImportPreview() {
     errBox.innerHTML = "";
     errBox.style.display = "none";
   }
-  // 有校验错误时禁用导入按钮, 修好后自动恢复
-  $("btnImportOk").disabled = errors.length > 0;
-  $("btnImportOk").title = errors.length ? "请先修正校验未通过的行" : "";
-  return { candidates, errors };
+
+  // 声明错误或行级错误时禁用导入按钮, 修好后自动恢复
+  $("btnImportOk").disabled = !!declError || errors.length > 0;
+  $("btnImportOk").title = declError ? "请先修正导入格式"
+    : (errors.length ? "请先修正校验未通过的行" : "");
+  return { declError, tasks, errors };
 }
 
 function loadImportFile(file) {
@@ -326,39 +361,28 @@ function closeImportModal() {
 }
 
 async function importTasks() {
-  const { candidates, errors } = updateImportPreview();
-  // 硬闸: 只要有校验错误就不请求接口, 先让用户修正
+  const { declError, tasks, errors } = updateImportPreview();
+  // 硬闸: 声明错误 / 行级错误都不请求接口, 先让用户修正
+  if (declError) {
+    alert("导入格式错误: " + declError);
+    $("importFormat").focus();
+    return;
+  }
   if (errors.length) {
     alert(`有 ${errors.length} 行校验未通过，请先修正后再导入`);
     $("importText").focus();
     return;
   }
-  if (!candidates.length) { alert("没有可导入的有效任务"); return; }
+  if (!tasks.length) { alert("没有可导入的有效任务"); return; }
 
-  // 合并当前表单配置 + 每行解析出的 文件名/URL
-  const shared = collectRequest();
   // 表单级参数 (清晰度上限) 不在逐行校验范围内, 这里单独把关
-  const resError = validateResolutionLimit(shared.resolution);
+  const resError = validateResolutionLimit($("resolution").value.trim());
   if (resError) {
     alert("清晰度上限无效: " + resError);
     closeImportModal();
     $("resolution").focus();
     return;
   }
-  const tasks = candidates.map(c => {
-    const task = Object.assign({}, shared);
-    task.m3u8_input = c.m3u8_input;
-    task.line = c.line;
-    // 保留表单中的上传配置 (token/ondup/max_retries/delete_after_upload),
-    // 仅将 path 替换为导入的文件名.
-    // 每次都用 collectUploadOptions() 重新读表单 (不用 shared.upload 继承),
-    // 避免"远程目录留空时 shared 里没有 upload" / "继承了旧对象" 这类丢 token 的坑;
-    // 表单真没填 token 时交给后端用 .env 的 ACCESS_TOKEN 兜底.
-    if (c.upload) {
-      task.upload = Object.assign({}, collectUploadOptions(), { path: c.upload });
-    }
-    return task;
-  });
 
   $("btnImportOk").disabled = true;
   try {
@@ -370,7 +394,7 @@ async function importTasks() {
     // "我填的 token 用上了没", 不用再去挖请求体.
     const sources = [...new Set(created.map(c => c.token_source).filter(Boolean))];
     if (sources.length) {
-      const label = sources.map(s => s === "task" ? "表单/请求里的 token" : ".env 的 ACCESS_TOKEN (兜底)").join(" / ");
+      const label = sources.map(s => s === "task" ? "表单/行内 token" : ".env 的 ACCESS_TOKEN (兜底)").join(" / ");
       lines.push(`<div class="hint" style="margin-top:4px">上传 token 来源: ${escapeHtml(label)}</div>`);
     }
     if (skipped.length) {
@@ -412,6 +436,19 @@ export function bindPage() {
     e.target.value = "";  // 允许再次选择同一文件
   });
   $("importText").addEventListener("input", updateImportPreview);
+  $("importFormat").addEventListener("input", () => {
+    saveImportFormat($("importFormat").value);
+    updateImportPreview();
+  });
+  $("btnFormatReset").addEventListener("click", () => {
+    $("importFormat").value = "";  // 空 = 默认 path url
+    saveImportFormat("");
+    updateImportPreview();
+  });
+  const savedFormat = restoreImportFormat();
+  if (savedFormat != null) $("importFormat").value = savedFormat;
+  renderImportChips();
+  updateImportPreview();
   $("importModal").addEventListener("click", (e) => {
     if (e.target === $("importModal")) closeImportModal();
   });
