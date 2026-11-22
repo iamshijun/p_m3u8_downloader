@@ -291,6 +291,13 @@ function insertImportField(name) {
   updateImportPreview();
 }
 
+// 输入中: 把上一次校验留下的「请先修正」门槛解除 (预览/错误列表保持上次结果).
+// 不在这里重新校验: 点击「导入」或失焦时才算数, 否则打字中间态会一直红屏.
+function markValidationStale() {
+  $("btnImportOk").disabled = false;
+  $("btnImportOk").title = "";
+}
+
 // 声明级错误显示在格式输入框下方 (行级错误仍在 #importErrors)
 function renderFormatError(declError) {
   const box = $("importFormatError");
@@ -436,11 +443,16 @@ export function bindPage() {
     if (f) loadImportFile(f);
     e.target.value = "";  // 允许再次选择同一文件
   });
-  $("importText").addEventListener("input", updateImportPreview);
+  // 校验时机: 失焦 / 点「导入」/ 离散动作(chips、重置、选择 .txt、打开弹窗)时做,
+  // 输入过程中不校验 —— 打字途中有大量中间态(半个列名、半行 URL、引号还没闭合),
+  // 实时报错只会制造噪音。输入时只把「导入」按钮的旧门槛解除, 以便再次点击触发校验。
+  $("importText").addEventListener("input", markValidationStale);
   $("importFormat").addEventListener("input", () => {
-    saveImportFormat($("importFormat").value);
-    updateImportPreview();
+    saveImportFormat($("importFormat").value);  // 记忆与校验无关, 输入即存
+    markValidationStale();
   });
+  $("importText").addEventListener("blur", updateImportPreview);
+  $("importFormat").addEventListener("blur", updateImportPreview);
   $("btnFormatReset").addEventListener("click", () => {
     $("importFormat").value = "";  // 空 = 默认 path url
     saveImportFormat("");
