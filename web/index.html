@@ -133,12 +133,27 @@
   <div class="modal-mask" id="importModal" style="display:none">
     <div class="modal">
       <h3>批量导入任务</h3>
-      <p class="hint">每行一个任务。列由下方「导入格式」决定（默认 <code>path url</code>）：<code>path</code> 是远程目录，<code>url</code> 是 M3U8 地址，两者必填；其余列为空时沿用当前表单设置（含上传 token / 冲突策略等）。列用空格或 Tab 分隔；含空格的值用双引号包裹（引号内支持 <code>\"</code> <code>\\</code> <code>\n</code> <code>\t</code>，空引号 <code>""</code> 表示跳过该列）。布尔列要关掉表单里的勾选须显式写 <code>false</code>；headers 不支持逐行指定，只取表单值（不同站点请分批导入）。任一行校验未通过时不会提交，请先修正。</p>
-      <p class="hint">「导出等待中」生成的 .txt 是默认 <code>path url</code> 两列：把格式框清空（或改成 <code>path url</code>）即可原样导回。</p>
+      <div class="import-intro">
+        <p class="hint">每行一个任务；列由下方「导入格式」决定（默认 <code>path url</code>）：<code>path</code> 是远程目录，<code>url</code> 是 M3U8 地址，两者必填；其余列为空时沿用当前表单设置。任一行校验未通过时不会提交。</p>
+        <details class="import-help" id="importHelp">
+          <summary>详细说明</summary>
+          <div class="help-body">
+            <ul>
+              <li>列用空格或 Tab 分隔；含空格的值用双引号包裹，引号内支持 <code>\"</code> <code>\\</code> <code>\n</code> <code>\t</code>；空引号 <code>""</code> 表示跳过该列。</li>
+              <li>布尔列要关掉表单里的勾选须显式写 <code>false</code>（留空 = 沿用表单）。</li>
+              <li>列名大小写与 <code>-</code>/<code>_</code> 不敏感：<code>access-token</code> ≡ <code>access_token</code>；也认 <code>m3u8_input</code>、<code>upload</code>、<code>token</code>、<code>ondup</code> 等别名。</li>
+              <li>格式里必须含 <code>path</code> 与 <code>url</code>；未知列名、重复列名会直接报错，不会提交。</li>
+              <li><code>headers</code> 不支持逐行指定，只取表单值（不同站点请分批导入）。</li>
+              <li>token 优先级：行内 <code>access_token</code> &gt; 表单里的 token &gt; <code>.env</code> 的 <code>ACCESS_TOKEN</code>（兜底）。</li>
+              <li>「导出等待中」生成的 .txt 是默认 <code>path url</code> 两列：把格式框清空（或改成 <code>path url</code>）即可原样导回。</li>
+            </ul>
+          </div>
+        </details>
+      </div>
       <div class="format-row">
         <label for="importFormat">导入格式（列声明）</label>
         <input id="importFormat" type="text" placeholder="path url" />
-        <button type="button" class="secondary small" id="btnFormatReset" title="清空 = 默认 path url">恢复默认</button>
+        <button type="button" class="secondary small" id="btnFormatReset" title="清空 = 默认 path url">重置</button>
       </div>
       <div class="chips" id="importChips"></div>
       <div class="modal-errors" id="importFormatError" style="display:none"></div>

@@ -358,6 +358,7 @@ function openImportModal() {
 function closeImportModal() {
   $("importModal").style.display = "none";
   $("importFile").value = "";
+  $("importHelp").open = false;  // 收起「详细说明」, 下次打开是干净状态
 }
 
 async function importTasks() {
@@ -451,6 +452,11 @@ export function bindPage() {
   updateImportPreview();
   $("importModal").addEventListener("click", (e) => {
     if (e.target === $("importModal")) closeImportModal();
+  });
+  // 点「详细说明」面板外面任意处收起它 (原生 details 不会自己关)
+  document.addEventListener("click", (e) => {
+    const help = $("importHelp");
+    if (help.open && !help.contains(e.target)) help.open = false;
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeImportModal();

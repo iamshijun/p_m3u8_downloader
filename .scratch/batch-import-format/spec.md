@@ -111,11 +111,12 @@
 ### 8. UI 与记忆
 
 - 弹窗工具栏上方新增一行: 标签「导入格式(列声明)」+ `#importFormat` 输入框
-  (placeholder `path url`)+ `恢复默认` 小按钮 + 下方 `#importChips` 字段 chips。
-- chips 点击 → 插入到光标处(无光标则追加),自动补 `,` 分隔;`恢复默认` 清空输入框(空 = 默认)。
+  (placeholder `path url`)+ `重置` 小按钮 + 下方 `#importChips` 字段 chips。
+- chips 点击 → 插入到光标处(无光标则追加),自动补 `,` 分隔;`重置` 清空输入框(空 = 默认)。
 - 值存独立 localStorage key `m3u8_import_format`(不并入 `m3u8_last_form`),
   输入即存、导入成功后**保留**。
 - `.txt` 文件选择与粘贴走同一条解析路径(`loadImportFile()` 已如此,保持)。
+- 弹窗默认只留一行摘要；长规则收在「详细说明」`<details>` 面板（点击展开、点击面板外/关闭弹窗收起）。
 - 弹窗提示语重写: 写明默认格式、`path` 是远程目录、`url` 是 m3u8 地址、两者必填、
   其余列为空沿用表单、布尔需显式 `false`、引号用法（含 `\" \\ \n \t` 与 `""` 跳过该列）、导出文件是默认两列;
   **并明确写「headers 不支持逐行指定, 只取表单值; 不同站点请分批导入」**。
@@ -132,7 +133,7 @@
 |---|---|
 | `web/js/utils/importFormat.js` | **新增**。`FIELD_DEFS` / `DEFAULT_FORMAT` / `FORMAT_STORE_KEY` / `parseFormatDecl(text)` / `tokenizeLine(line)` / `parseImportText(text, declText)`。纯函数,无 DOM、无 localStorage 访问。 |
 | `web/js/utils/storage.js` | 导入格式的记忆 (`saveImportFormat` / `restoreImportFormat`, key `m3u8_import_format`), 与表单记忆放在同一处。 |
-| `web/js/pages/tasksPage.js` | 用新模块替换内联 `parseImportText`;渲染 chips、chips 插入、`恢复默认`、格式记忆读写、声明级错误渲染、预览 token 三态、结果文案。 |
+| `web/js/pages/tasksPage.js` | 用新模块替换内联 `parseImportText`;渲染 chips、chips 插入、`重置`、格式记忆读写、声明级错误渲染、预览 token 三态、结果文案。 |
 | `web/index.html` | 弹窗新增格式行 / chips 容器 / inline 错误 div;提示语与 textarea placeholder 重写。 |
 | `web/css/components.css` | 格式行与 chips 的最小样式(复用现有 chip/次要按钮观感)。 |
 | `package.json`(根) | **新增** `{"private": true, "type": "module"}`,让 Node 按 ESM 加载 `web/js/**`。无依赖。 |
@@ -169,7 +170,7 @@
 4. 格式含拼错的字段(`acess_token`)→ 格式框下方红字提示,「导入」按钮禁用,不发请求。
 5. 某行 3 列但声明 2 列 → 该行进错误列表,导入被拦下。
 6. 行内 `no_merge=false` 覆盖表单勾选;留空则沿用表单勾选。
-7. 刷新页面 → 格式串仍在;`恢复默认` 清空后可原样导入「导出等待中」生成的 txt。
+7. 刷新页面 → 格式串仍在;`重置` 清空后可原样导入「导出等待中」生成的 txt。
 8. 行内 token 与表单 token 都为空且 `.env` 无 `ACCESS_TOKEN` → 每行 `errors` 报缺 token(后端逐行拦截,不建任务)。
 9. 格式里写 `headers` → 声明级报「未知字段: headers」;headers 始终取表单 textarea 的值。
 
