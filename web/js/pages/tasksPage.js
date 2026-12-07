@@ -3,6 +3,7 @@ import { $, escapeHtml } from "../utils/dom.js";
 import { saveForm, restoreImportFormat, saveImportFormat } from "../utils/storage.js";
 import { validateM3u8Source, validateResolutionLimit } from "../utils/validate.js";
 import { FIELD_DEFS, parseImportText } from "../utils/importFormat.js";
+import { EXPORT_STATUSES, exportSelection, exportFileName } from "../utils/exportTasks.js";
 import { createTask, createBatchTasks, listTasks, cancelTask, cancelPendingTasks, removeTask } from "../api/client.js";
 import { taskCard } from "../components/taskCard.js";
 import { subscribe, unsubscribe, isSubscribed, setOnStreamClosed, setOnStatusChange } from "../components/eventStream.js";
@@ -183,7 +184,7 @@ async function clearDone() {
   updateSummary();
 }
 
-// ---- 等待中 (pending) 任务的两项批量操作: 导出 / 全部取消 ----
+// ---- 批量操作: 导出任务 (按状态多选) / 取消全部等待中 ----
 
 // 拉一次最新的任务列表; 失败时提示并返回 null
 async function fetchTasksOrAlert() {
@@ -196,29 +197,85 @@ async function fetchTasksOrAlert() {
   }
 }
 
-// 单行导出文本: 与批量导入格式一致 ("文件名 URL")
-// 文件名优先用上传路径, 没配上传时退回输出文件名; 空白折叠为 _ 以免破坏两段式格式
-function pendingLine(t) {
-  const name = String(t.upload || t.output || "").trim().replace(/\s+/g, "_") || "output.ts";
-  return `${name} ${t.input}`;
+// 导出任务: 打开弹窗时拉一次快照, 预览计数与最终导出都基于同一份快照,
+// 用户看到的「N 个」就是导出的 N 个 (快照不跨弹窗复用, 关闭即丢).
+let exportSnapshot = null;
+
+function selectedExportStatuses() {
+  return [...$("exportOptions").querySelectorAll("input:checked")].map(i => i.value);
 }
 
-// 导出当前 pending 任务, 下载为 .txt (可直接用批量导入的"选择 .txt 文件"导回)
-async function exportPending() {
+// status -> 任务数 (0 也显示: 让「这个状态没有可导出的」一眼可见)
+function countByStatus(list) {
+  const counts = new Map();
+  for (const t of list || []) counts.set(t.status, (counts.get(t.status) || 0) + 1);
+  return counts;
+}
+
+function statusLabel(value) {
+  const def = EXPORT_STATUSES.find(s => s.value === value);
+  return def ? def.label : value;
+}
+
+function renderExportOptions() {
+  const box = $("exportOptions");
+  box.innerHTML = "";
+  const counts = countByStatus(exportSnapshot);
+  for (const st of EXPORT_STATUSES) {
+    const n = counts.get(st.value) || 0;
+    const row = document.createElement("label");
+    row.className = "export-opt" + (n ? "" : " is-empty");
+    row.innerHTML = `<input type="checkbox" value="${st.value}"${st.value === "pending" ? " checked" : ""} />`
+      + `<span class="badge status ${st.value}">${st.value}</span>`
+      + `<span class="title">${st.label}</span>`
+      + `<span class="count">${n} 个</span>`;
+    row.querySelector("input").addEventListener("change", updateExportPreview);
+    box.appendChild(row);
+  }
+  updateExportPreview();
+}
+
+// 预览 = 选中任务总数与分项; 无命中时禁用「导出」
+function updateExportPreview() {
+  const statuses = selectedExportStatuses();
+  const { picked } = exportSelection(exportSnapshot, statuses);
+  const counts = countByStatus(picked);
+  const parts = statuses.filter(s => counts.get(s)).map(s => `${statusLabel(s)} ${counts.get(s)}`);
+  $("exportPreview").textContent = picked.length
+    ? `已选 ${picked.length} 个任务 (${parts.join(", ")})`
+    : (statuses.length ? "所选状态没有任务，请勾选其他状态" : "请至少勾选一种状态");
+  $("btnExportOk").disabled = picked.length === 0;
+}
+
+async function openExportModal() {
   const list = await fetchTasksOrAlert();
   if (!list) return;
-  const lines = list.filter(t => t.status === "pending").map(pendingLine);
-  if (!lines.length) { alert("没有等待中的任务"); return; }
+  exportSnapshot = list;
+  renderExportOptions();
+  $("exportModal").style.display = "flex";
+}
 
-  const blob = new Blob([lines.join("\n") + "\n"], { type: "text/plain;charset=utf-8" });
+function closeExportModal() {
+  $("exportModal").style.display = "none";
+  exportSnapshot = null;
+}
+
+// 导出选中状态的任务, 下载为 .txt (可直接用批量导入的"选择 .txt 文件"导回)
+function exportTasks() {
+  const statuses = selectedExportStatuses();
+  const { text, picked } = exportSelection(exportSnapshot, statuses);
+  if (!picked.length) { alert("所选状态没有任务"); return; }
+
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `pending-${Date.now()}.txt`;
+  a.download = exportFileName(statuses, Date.now());
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  closeExportModal();
 }
 
 // 取消所有排队中的任务 (running / 已终态不受影响), 由后端一次性处理
@@ -432,7 +489,9 @@ export function bindPage() {
   $("btnAdd").addEventListener("click", addTask);
   $("btnRefresh").addEventListener("click", refresh);
   $("btnClearDone").addEventListener("click", clearDone);
-  $("btnExportPending").addEventListener("click", exportPending);
+  $("btnExportTasks").addEventListener("click", openExportModal);
+  $("btnExportOk").addEventListener("click", exportTasks);
+  $("btnExportCancel").addEventListener("click", closeExportModal);
   $("btnCancelPending").addEventListener("click", cancelAllPending);
   $("btnImport").addEventListener("click", openImportModal);
   $("btnImportCancel").addEventListener("click", closeImportModal);
@@ -465,12 +524,15 @@ export function bindPage() {
   $("importModal").addEventListener("click", (e) => {
     if (e.target === $("importModal")) closeImportModal();
   });
+  $("exportModal").addEventListener("click", (e) => {
+    if (e.target === $("exportModal")) closeExportModal();
+  });
   // 点「详细说明」面板外面任意处收起它 (原生 details 不会自己关)
   document.addEventListener("click", (e) => {
     const help = $("importHelp");
     if (help.open && !help.contains(e.target)) help.open = false;
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeImportModal();
+    if (e.key === "Escape") { closeImportModal(); closeExportModal(); }
   });
 }

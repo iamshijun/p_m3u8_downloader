@@ -106,7 +106,7 @@
       <div class="actions">
         <button id="btnAdd">添加任务</button>
         <button id="btnImport" class="secondary">批量导入</button>
-        <button id="btnExportPending" class="secondary" title="导出等待中任务为 .txt (格式同批量导入)">导出等待中</button>
+        <button id="btnExportTasks" class="secondary" title="按状态导出任务为 .txt (格式同批量导入)">导出任务</button>
         <button id="btnRefresh" class="secondary">刷新列表</button>
       </div>
     </div>
@@ -145,7 +145,7 @@
               <li>格式里必须含 <code>path</code> 与 <code>url</code>；未知列名、重复列名会直接报错，不会提交。</li>
               <li><code>headers</code> 不支持逐行指定，只取表单值（不同站点请分批导入）。</li>
               <li>token 优先级：行内 <code>access_token</code> &gt; 表单里的 token &gt; <code>.env</code> 的 <code>ACCESS_TOKEN</code>（兜底）。</li>
-              <li>「导出等待中」生成的 .txt 是默认 <code>path url</code> 两列：把格式框清空（或改成 <code>path url</code>）即可原样导回。</li>
+              <li>「导出任务」生成的 .txt 是默认 <code>path url</code> 两列：把格式框清空（或改成 <code>path url</code>）即可原样导回。</li>
             </ul>
           </div>
         </details>
@@ -168,6 +168,20 @@
       <div class="actions">
         <button id="btnImportOk">导入</button>
         <button id="btnImportCancel" class="secondary">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 导出任务弹窗: 按状态多选 -->
+  <div class="modal-mask" id="exportModal" style="display:none">
+    <div class="modal modal-narrow">
+      <h3>导出任务</h3>
+      <p class="hint">勾选要导出的任务状态（可多选），生成默认 <code>path url</code> 两列的 .txt，可直接用「批量导入 → 选择 .txt 文件」导回。</p>
+      <div class="export-options" id="exportOptions"></div>
+      <div class="modal-toolbar"><span class="preview" id="exportPreview"></span></div>
+      <div class="actions">
+        <button id="btnExportOk">导出</button>
+        <button id="btnExportCancel" class="secondary">取消</button>
       </div>
     </div>
   </div>
