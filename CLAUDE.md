@@ -64,6 +64,8 @@ Its `PARSE_CASES` / `INVALID_CASES` tables are likewise the **shared contract** 
 
 `tests/test_import_format_contract.py` guards the field table against silent drift: it regex-extracts the pure-literal `FIELD_DEFS` from the JS module and asserts every `api` target exists on `DownloadRequest` / `UploadConfig`, that `url → m3u8_input` and `path → upload.path` are the only required columns, and that aliases normalize to distinct fields. `FIELD_DEFS` is the single authority — the modal chips, the parser, and this test all read it.
 
+`tests/test_stop_script.py` guards the stop guard in `scripts/stop.sh` by running the script itself against a stub service (real HTTP, real pid file, real signals): a `running`/`pending` task makes it exit 1 with the task list and the process still alive, `--force` stops it, a registry holding only terminal tasks stops normally, an unreachable `/api/tasks` only warns and still stops, a missing pid file is a silent no-op (no HTTP query), and an unknown argument exits 2 without touching the process. The stub serves the real `{"tasks": [...]}` shape and reaps its own pid (otherwise the zombie keeps `kill -0` true and every stop case burns the full 5s grace window).
+
 `tests/test_upload_token_priority.py` guards the upload-token contract: `_run()` gives the task's `upload.token` priority over `.env` `ACCESS_TOKEN` (env used only when the task has none), `api_server.validate_task_upload()` is the single definition of the "would fail instantly" pre-conditions (missing token, `no_disk` without upload), and both creation entries reject them before `manager.create()` — `/api/download` → 400 with a Chinese `detail`, `/api/download/batch` → per-line `errors` — so no doomed task ever enters the registry. A missing-token `detail` is byte-identical to the `task.error` `_run()` would have produced (same constants).
 
 `tests/test_task_failure_logging.py` guards failure visibility in `TaskManager._run()` (`DOWNLOAD_ROOT` patched to a temp dir, `TaskManager.__new__` so no thread pool / cleanup thread): every failure exit goes through `_fail_task()` and prints `[!] 任务 <id> 失败...` with the reason, unexpected exceptions add a full traceback, and an empty `str(e)` falls back to the exception type name so the UI never shows a blank error.
@@ -189,8 +191,8 @@ Shell scripts to run the FastAPI service (structure aligned with `movie_api`; Li
 ```bash
 ./scripts/start.sh                  # background: auto .venv + pip sync + nohup (writes run/server.pid, run/server.log)
 ./scripts/start.sh foreground       # foreground: exec .venv/bin/python api_server.py (Ctrl-C to stop; no pid file; -f/--foreground 同义)
-./scripts/stop.sh                   # stop: SIGTERM children+parent → poll 5s → SIGKILL; always exit 0 (no arguments)
-./scripts/restart.sh                # stop + start (forwards env / args to start.sh; `restart.sh foreground` works)
+./scripts/stop.sh                   # stop: refuses while a task is running/pending (exit 1 + task list); --force ignores them
+./scripts/restart.sh                # stop + start (forwards env / args to start.sh; `restart.sh foreground` works; `restart.sh --force` force-stops first)
 ./scripts/status.sh                 # show pid, elapsed time, listener on PORT
 tail -f run/server.log              # follow logs
 ```
@@ -213,8 +215,12 @@ Layout:
 
 Exit codes (suitable for `systemctl` / CI):
 - `start.sh` — `0` started; `1` already running / process exited within 1s (log tail printed); `2` bad arguments
-- `stop.sh` — always `0` (stopped or no-op, idempotent). Graceful window is 5s (0.1s × 50 polling) before SIGKILL — with active downloads / open NDJSON streams it will usually SIGKILL; the task registry is in-memory, so nothing durable is lost
+- `stop.sh` — `0` stopped or nothing to stop (idempotent); `1` refused because tasks are still `running`/`pending`; `2` bad arguments. Graceful window is 5s (0.1s × 50 polling) before SIGKILL — with active downloads / open NDJSON streams it will usually SIGKILL; the task registry is in-memory, so nothing durable is lost
 - `status.sh` — `0` running; `1` stale pid; `3` not running
+
+Stop guard: `stop.sh` queries `GET /api/tasks` (via `.venv/bin/python` + stdlib, proxy bypassed) before sending any signal. Any `running` **or** `pending` task → prints the list and exits 1 without touching the process; `--force` (no `-f` short form, that means *foreground* in `restart.sh`/`start.sh`) skips the guard. `pending` counts because the registry is in-memory, so queued work dies with the process too. When the API can't be reached the script only **warns** and stops anyway — an unresponsive server is usually the one you're trying to kill. `restart.sh` aborts instead of starting a second instance when `stop.sh` refuses.
+
+Note: `GET /api/tasks` returns `{"tasks": [...]}`, not a bare list — `scripts/stop.sh` tolerates both, but the wrapped shape is the real contract.
 
 Port check: `start.sh` probes `$PORT` (via `scripts/_common.sh` `port_in_use`: ss → lsof → netstat, whichever exists) and only **warns** if busy — the shell-side PORT is a coarse parse of `.env` and doesn't own the veto; the real verdict is the post-launch `kill -0` liveness check + log tail.
 

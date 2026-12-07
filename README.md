@@ -95,7 +95,7 @@ cp .env.example .env          # 按需修改端口 / 并发 / 上传兜底 token
 # 打开 http://localhost:8000/ （端口见 .env 的 PORT）
 ```
 
-其他脚本：`./scripts/stop.sh`、`./scripts/restart.sh`、`./scripts/status.sh`，日志在 `run/server.log`。
+其他脚本：`./scripts/stop.sh`（有任务在下载/排队时拒绝停止，`--force` 强制停）、`./scripts/restart.sh`、`./scripts/status.sh`，日志在 `run/server.log`。
 生产部署可用 `sudo ./scripts/install-systemd.sh`（含 systemd unit 与 logrotate 配置）。
 
 ### HTTP 接口
