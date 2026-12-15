@@ -30,6 +30,8 @@
     POST   /api/tasks/{id}/cancel     → 请求取消 (尽力而为)
     DELETE /api/tasks/{id}            → 从注册表移除已结束的任务
     GET    /api/health                → 健康检查
+    GET    /api/diagnostics           → 排查用: 真正还在跑 (占着 worker 线程) 的任务
+                                        (注册表状态可能已显示 cancelled, 见下方"取消")
     GET    /                          → 静态页面 web/index.html
 
 并发:
@@ -41,6 +43,10 @@
     取消标志并抛出 (BaseException 派生, 绕过下载器的 except Exception 重试).
     因此取消是"尽力而为": 已在网络请求中的分片可能仍会短暂继续, 之后任务终止.
     尚未开始运行(仍在队列中)的任务可被立即取消.
+    注意: hook 点之外的阶段 (拉 m3u8 / 加载密钥 / 上传预检 / 合并分片 / 上传重试)
+    没有取消检查, 任务在这期间被取消时状态立刻变 cancelled (并立刻可 DELETE),
+    但线程要等那段阻塞操作结束才退出 —— 期间它仍占着 worker slot, 新任务只能 pending.
+    用 GET /api/diagnostics 看真实还在跑的 task id (包含已从注册表删除的"幽灵").
     注意: 下载器在取消/异常时不会等待线程池排干 (不再把剩余分片全部下载完),
     已提交未执行的分片会被取消, 因此取消后 CPU/带宽占用会立即回落.
 """
@@ -597,6 +603,32 @@ def _run_preflight(hook_type: str, token: str, task: Optional[Task] = None) -> d
 
 
 class TaskManager:
+    # ---- 运行中线程的真实快照 (排查用) ----
+    # 注册表状态是"对外宣称"的, 可能先一步变成终态; 这里记录的是"真的还在
+    # 执行 _run() 的任务", 与状态无关. 只在 _run() 的 finally 里移除.
+    _ACTIVE_LOCK = threading.Lock()
+    _ACTIVE: dict = {}
+
+    @classmethod
+    def _mark_active(cls, task: Task, stage: str) -> None:
+        with cls._ACTIVE_LOCK:
+            info = cls._ACTIVE.get(task.id)
+            if info is None:
+                info = {
+                    "task_id": task.id,
+                    "input": task.req.m3u8_input,
+                    "thread": threading.current_thread().name,
+                    "started_at": time.time(),
+                    "task": task,
+                }
+                cls._ACTIVE[task.id] = info
+            info["stage"] = stage
+
+    @classmethod
+    def _clear_active(cls, task_id: str) -> None:
+        with cls._ACTIVE_LOCK:
+            cls._ACTIVE.pop(task_id, None)
+
     def __init__(self, max_concurrent: int) -> None:
         self._tasks: dict[str, Task] = {}
         self._lock = threading.Lock()
@@ -615,6 +647,51 @@ class TaskManager:
     def get(self, task_id: str) -> Optional[Task]:
         with self._lock:
             return self._tasks.get(task_id)
+
+    def pending_ids(self) -> list[str]:
+        """仍在队列中等待 worker 的任务 id."""
+        with self._ACTIVE_LOCK:
+            running = set(self._ACTIVE)
+        with self._lock:
+            return [
+                tid for tid, t in self._tasks.items()
+                if t.status is TaskStatus.PENDING and tid not in running
+            ]
+
+    def active_workers(self) -> list[dict]:
+        """真正还在执行 _run() 的任务 (占着 worker slot), 含注册表里已删除的.
+
+        ``ghost`` 为 True 表示: 注册表里已经没有这个任务, 或者它的状态已经是终态
+        (cancelled/error/done) —— 但线程还在跑, 之后还会继续占用 worker slot.
+        """
+        now = time.time()
+        with self._ACTIVE_LOCK:
+            entries = list(self._ACTIVE.values())
+        with self._lock:
+            registry = dict(self._tasks)
+        rows = []
+        for info in entries:
+            task: Task = info["task"]
+            tid = info["task_id"]
+            reg = registry.get(tid)
+            with task._lock:
+                last_event = task._history[-1].get("type") if task._history else None
+            rows.append({
+                "task_id": tid,
+                "input": info["input"],
+                "thread": info["thread"],
+                "stage": info["stage"],
+                # 最后一个事件类型能提示卡在哪个阶段: 只有 start = 拉取/解析 m3u8,
+                # 有 playlist = 下载分片, all_downloaded = 合并中, preflight = 预检中
+                "last_event": last_event,
+                "started_at": info["started_at"],
+                "elapsed_seconds": round(now - info["started_at"], 1),
+                "registry_status": reg.status.value if reg else None,
+                "cancel_requested": task.cancel_event.is_set(),
+                "ghost": reg is None or reg.status.is_terminal,
+            })
+        rows.sort(key=lambda r: r["started_at"])
+        return rows
 
     def list(self) -> list[dict]:
         with self._lock:
@@ -714,6 +791,9 @@ class TaskManager:
             return
 
         task.set_status(TaskStatus.RUNNING)
+        self._mark_active(task, "starting")
+        started = time.time()
+        log(f"[*] 任务 {task.id} 启动: {req.m3u8_input}")
         tmp_dir: Optional[str] = None
         try:
             # 请求层面必然失败的组合 (缺 token / no_disk 缺 upload): 创建接口已经拦过
@@ -767,6 +847,7 @@ class TaskManager:
                 token = upload_cfg.token or os.getenv("ACCESS_TOKEN")
                 # 下载前预检 (按后端类型分别校验)
                 task.emit({"type": "preflight", "upload": upload_cfg.path, "backend": upload_cfg.type})
+                self._mark_active(task, "preflight")
                 try:
                     quota = _run_preflight(upload_cfg.type, token, task)
                 except Exception as e:
@@ -810,6 +891,7 @@ class TaskManager:
                 hooks=hooks,
             )
 
+            self._mark_active(task, "downloading")
             result = downloader.run()
 
             # 取消可能在下载收尾阶段 (全部下载完但未合并/收尾) 才生效,
@@ -834,6 +916,9 @@ class TaskManager:
         finally:
             # 兜底: 预检失败/提前退出时清掉已经建成但没用到的临时目录
             _remove_empty_dir(tmp_dir)
+            # 只有走到这里 worker slot 才真正释放; 之前 /api/tasks 可能早已显示终态
+            self._clear_active(task.id)
+            log(f"[*] 任务 {task.id} 线程退出 ({task.status.value}, 运行 {time.time() - started:.1f}s)")
 
 
 manager = TaskManager(MAX_CONCURRENT)
@@ -954,6 +1039,25 @@ def download_batch(req: BatchDownloadRequest) -> dict:
 @app.get("/api/tasks")
 def list_tasks() -> dict:
     return {"tasks": manager.list()}
+
+
+@app.get("/api/diagnostics")
+def diagnostics() -> dict:
+    """排查用: 列出当前"真的还在跑"的任务, 而不是注册表宣称的状态.
+
+    ``ghosts`` 里的 task_id = 已取消/已删除但线程还没退出, 仍占着 worker slot,
+    新任务因此只能排队 pending.
+    """
+    active = manager.active_workers()
+    pending = manager.pending_ids()
+    return {
+        "max_concurrent": MAX_CONCURRENT,
+        "active_count": len(active),
+        "pending_count": len(pending),
+        "pending": pending,
+        "ghosts": [r["task_id"] for r in active if r["ghost"]],
+        "active": active,
+    }
 
 
 @app.post("/api/tasks/cancel-pending")
