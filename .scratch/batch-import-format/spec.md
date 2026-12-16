@@ -112,7 +112,7 @@
 
 - 弹窗工具栏上方新增一行: 标签「导入格式(列声明)」+ `#importFormat` 输入框
   (placeholder `path url`)+ `重置` 小按钮 + 下方 `#importChips` 字段 chips。
-- chips 点击 → 插入到光标处(无光标则追加),自动补 `,` 分隔;`重置` 清空输入框(空 = 默认)。
+- chips 点击 → **(已改为开关, 见 §8.1)** 插入到光标处(无光标则追加),自动补 `,` 分隔;`重置` 清空输入框(空 = 默认)。
 - 值存独立 localStorage key `m3u8_import_format`(不并入 `m3u8_last_form`),
   输入即存、导入成功后**保留**。
 - `.txt` 文件选择与粘贴走同一条解析路径(`loadImportFile()` 已如此,保持)。
@@ -123,6 +123,22 @@
 - 弹窗提示语重写: 写明默认格式、`path` 是远程目录、`url` 是 m3u8 地址、两者必填、
   其余列为空沿用表单、布尔需显式 `false`、引号用法（含 `\" \\ \n \t` 与 `""` 跳过该列）、导出文件是默认两列;
   **并明确写「headers 不支持逐行指定, 只取表单值; 不同站点请分批导入」**。
+
+### 8.1 chips 反选(后续追加)
+
+- 原行为(点 chip 只插入)无法删列: 误点一下就得手删文本, 而且看不出哪些列已经在声明里。
+- 现在是开关:
+  - **已选中的列**再点一次 → 从声明里移除(`removeFormatField(text, key)`)。
+  - **未选中的列**点一下 → 仍插入到光标处, 自动补分隔符。
+  - 已选中的 chip 高亮(`.chip.on` + `aria-pressed="true"`), hover 变红提示"这一下是删除";
+    `declaredFieldKeys(text)` 决定高亮, 与解析器同源(空声明 ≡ 默认 `path url`)。
+- 空声明是"隐式默认两列", 而 chips 会把它显示成已选中; 所以在插入前先 `materializeFormatDecl()`
+  把默认两列写实进输入框, 否则点一个新列会把高亮着的 `path`/`url` 静默挤掉。
+- **必填列(url / path)也可以移除**: 移除后就是普通的声明错误 `缺少必填字段: url`,
+  再点一次即可插回。比"点了没反应"的 chip 好懂, 也不用在 UI 上维护第二套规则。
+- 手打列名时 `input` 事件同步高亮, 避免"高亮说已选、点击却走插入"的反直觉。
+- 新增纯函数都在 `web/js/utils/importFormat.js`, 用例在 `tests/js/importFormat.test.js`:
+  `declaredFieldKeys` / `removeFormatField` / `materializeFormatDecl`。
 
 ### 9. 与「导出任务」的互操作
 

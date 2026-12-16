@@ -7,7 +7,10 @@ import assert from "node:assert/strict";
 import {
   FIELD_DEFS,
   DEFAULT_FORMAT,
+  declaredFieldKeys,
+  materializeFormatDecl,
   parseFormatDecl,
+  removeFormatField,
   tokenizeLine,
   parseImportText,
 } from "../../web/js/utils/importFormat.js";
@@ -404,4 +407,92 @@ test("未闭合引号的错误回显出错列的字段名", () => {
   assert.deepEqual(tasks, []);
   assert.equal(errors[0].field, "output");
   assert.match(errors[0].reason, /引号未闭合/);
+});
+
+// ---------------------------------------------------------------------------
+// 字段 chips 的反选: declaredFieldKeys (已选状态) + removeFormatField (移除)
+// spec: .scratch/batch-import-format/spec.md §「chips 反选」
+// ---------------------------------------------------------------------------
+
+// [声明, 期望的已选 key 序列] —— 空声明 ≡ 默认 path url, 未知列名不算已选
+const DECLARED_KEYS_CASES = [
+  ["", ["path", "url"]],
+  ["   ", ["path", "url"]],
+  [",,", ["path", "url"]],
+  ["path,url,segments", ["path", "url", "segments"]],
+  ["PATH  access-token , url", ["path", "access_token", "url"]],
+  ["m3u8_input,upload", ["url", "path"]],
+  ["path,url,foo", ["path", "url"]],          // 未知列名不点亮任何 chip
+  ["path,url,url", ["path", "url"]],          // 重复列只算一次
+];
+
+for (const [decl, expected] of DECLARED_KEYS_CASES) {
+  test(`已选列: ${JSON.stringify(decl)} → ${expected.join(",")}`, () => {
+    assert.deepEqual(declaredFieldKeys(decl), expected);
+  });
+}
+
+// [声明, 被点的 key, 期望结果] —— 结果仍能被解析器接受 (必填缺失除外)
+const REMOVE_CASES = [
+  ["path url", "url", "path"],
+  ["path,url,segments", "url", "path segments"],
+  ["url,path", "path", "url"],
+  ["path url", "segments", "path url"],        // 不在声明里 → 原文不动
+  ["path,m3u8_input", "url", "path"],          // 别名也算同一字段
+  ["path url foo", "url", "path foo"],         // 未知列名原样保留 (错误继续可见)
+  ["PATH  URL", "url", "PATH"],                // 只删目标列, 其它列保留原写法
+  ["path url url", "url", "path"],             // 重复列一起清掉
+  ["", "url", "path"],                          // 空声明按默认两列展开后再删
+  [",,", "path", "url"],
+  ["path url", "nope", "path url"],            // 未知 key → 原文不动
+  [null, "url", "path"],
+];
+
+for (const [decl, key, expected] of REMOVE_CASES) {
+  test(`移除列: ${JSON.stringify(decl)} - ${key} → ${JSON.stringify(expected)}`, () => {
+    assert.equal(removeFormatField(decl, key), expected);
+  });
+}
+
+test("移除后仍是合法声明 (必填保留时)", () => {
+  const decl = removeFormatField("path,url,segments,workers", "segments");
+  const { fields, error } = parseFormatDecl(decl);
+  assert.equal(error, null);
+  assert.deepEqual(fields.map(f => f.key), ["path", "url", "workers"]);
+});
+
+test("移除必填列 → 解析器报缺少必填 (与手打同样文案)", () => {
+  const { fields, error } = parseFormatDecl(removeFormatField("path url", "url"));
+  assert.equal(fields, null);
+  assert.match(error, /缺少必填字段: url/);
+});
+
+test("反选是自反的: 移除再插回得到同一组列", () => {
+  const decl = "path,url,segments";
+  const off = removeFormatField(decl, "segments");
+  const on = off + " segments";
+  assert.deepEqual(declaredFieldKeys(on), declaredFieldKeys(decl));
+});
+
+// 「已选」的列必须在文本里真的存在: 空声明插入新列前要先写实默认两列
+const MATERIALIZE_CASES = [
+  ["", "path url"],
+  ["   ", "path url"],
+  [",,", "path url"],
+  [null, "path url"],
+  ["path,url", "path,url"],            // 已有内容一字不改 (保留用户的写法)
+  [" path ", " path "],
+];
+
+for (const [decl, expected] of MATERIALIZE_CASES) {
+  test(`写实声明: ${JSON.stringify(decl)} → ${JSON.stringify(expected)}`, () => {
+    assert.equal(materializeFormatDecl(decl), expected);
+  });
+}
+
+test("空声明插入新列不会挤掉默认两列", () => {
+  const seeded = materializeFormatDecl("");
+  const { fields, error } = parseFormatDecl(seeded + " segments");
+  assert.equal(error, null);
+  assert.deepEqual(fields.map(f => f.key), ["path", "url", "segments"]);
 });

@@ -2,7 +2,7 @@
 import { $, escapeHtml } from "../utils/dom.js";
 import { saveForm, restoreImportFormat, saveImportFormat } from "../utils/storage.js";
 import { validateM3u8Source, validateResolutionLimit } from "../utils/validate.js";
-import { FIELD_DEFS, parseImportText } from "../utils/importFormat.js";
+import { FIELD_DEFS, declaredFieldKeys, materializeFormatDecl, parseImportText, removeFormatField } from "../utils/importFormat.js";
 import { EXPORT_STATUSES, exportSelection, exportFileName } from "../utils/exportTasks.js";
 import { createTask, createBatchTasks, listTasks, cancelTask, cancelPendingTasks, removeTask } from "../api/client.js";
 import { taskCard } from "../components/taskCard.js";
@@ -313,19 +313,57 @@ function importBaseTask() {
   return Object.assign({}, collectRequest(), { upload: collectUploadOptions() });
 }
 
-// 字段 chips: FIELD_DEFS 是唯一来源, 点击插入到光标处并自动补分隔符
+// 字段 chips: FIELD_DEFS 是唯一来源. 已选中的 chip 高亮, 再点一次就从声明里移除;
+// 未选中的点击插入到光标处并自动补分隔符.
+const chipButtons = new Map();
+
 function renderImportChips() {
   const box = $("importChips");
   box.innerHTML = "";
+  chipButtons.clear();
   for (const def of FIELD_DEFS) {
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = "chip";
     chip.textContent = def.key;
-    chip.title = def.label + (def.required ? " (必填)" : "");
-    chip.addEventListener("click", () => insertImportField(def.key));
+    chip.setAttribute("aria-pressed", "false");
+    chip.addEventListener("click", () => toggleImportField(def));
+    chipButtons.set(def.key, chip);
     box.appendChild(chip);
   }
+  syncImportChips();
+}
+
+// chips 的「已选」状态与解析器同源 (空声明 ≡ 默认 path url)
+function syncImportChips() {
+  const on = new Set(declaredFieldKeys($("importFormat").value));
+  for (const def of FIELD_DEFS) {
+    const chip = chipButtons.get(def.key);
+    if (!chip) continue;
+    const active = on.has(def.key);
+    chip.classList.toggle("on", active);
+    chip.setAttribute("aria-pressed", active ? "true" : "false");
+    chip.title = def.label + (def.required ? " (必填)" : "")
+      + (active ? " — 已选, 点击从格式里移除" : " — 点击插入到格式里");
+  }
+}
+
+// 反选: 已选中的列从声明里移除, 未选中的插入到光标处
+function toggleImportField(def) {
+  const input = $("importFormat");
+  if (!declaredFieldKeys(input.value).includes(def.key)) {
+    // 空声明 ≡ 默认两列: 先写实, 否则这次插入会把高亮着的 path / url 挤掉
+    input.value = materializeFormatDecl(input.value);
+    insertImportField(def.key);  // 插入路径内部已保存并刷新 chips / 预览
+    return;
+  }
+  input.value = removeFormatField(input.value, def.key);
+  const caret = input.value.length;
+  input.setSelectionRange(caret, caret);
+  input.focus();
+  saveImportFormat(input.value);
+  syncImportChips();
+  updateImportPreview();
 }
 
 function insertImportField(name) {
@@ -345,6 +383,7 @@ function insertImportField(name) {
   input.setSelectionRange(caret, caret);
   input.focus();
   saveImportFormat(input.value);
+  syncImportChips();
   updateImportPreview();
 }
 
@@ -508,6 +547,7 @@ export function bindPage() {
   $("importText").addEventListener("input", markValidationStale);
   $("importFormat").addEventListener("input", () => {
     saveImportFormat($("importFormat").value);  // 记忆与校验无关, 输入即存
+    syncImportChips();  // 手打列名时 chips 高亮跟着走, 点击行为才不会反直觉
     markValidationStale();
   });
   $("importText").addEventListener("blur", updateImportPreview);
@@ -515,6 +555,7 @@ export function bindPage() {
   $("btnFormatReset").addEventListener("click", () => {
     $("importFormat").value = "";  // 空 = 默认 path url
     saveImportFormat("");
+    syncImportChips();
     updateImportPreview();
   });
   const savedFormat = restoreImportFormat();

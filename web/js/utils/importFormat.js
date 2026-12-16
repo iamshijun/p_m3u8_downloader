@@ -55,20 +55,60 @@ const BY_KEY = new Map(FIELD_DEFS.map(def => [def.key, def]));
 const BOOL_TRUE = new Set(["true", "1", "yes", "on", "y", "t"]);
 const BOOL_FALSE = new Set(["false", "0", "no", "off", "n", "f"]);
 
+// 声明里写了哪些列名 (原样保留, 未知列名也带着). 空声明 ≡ 默认两列.
+// 英文逗号 / 中文逗号 / 任意空白 都是分隔符, 只在这一处声明.
+const DECL_SEPARATORS = /[,，\s]+/;
+
+function declNames(text) {
+  const names = String(text == null ? "" : text).split(DECL_SEPARATORS).filter(Boolean);
+  // 空串 / 只有分隔符 (如 ",,") ⇒ 没写东西, 按默认两列
+  return names.length ? names : DEFAULT_FORMAT.split(DECL_SEPARATORS);
+}
+
+function lookupFieldName(name) {
+  return BY_CANONICAL.get(canonicalFieldName(name)) || null;
+}
+
+// 当前声明里已有的字段 key (按声明顺序). chips 用它决定「已选」高亮,
+// 与解析器读同一套规则 (空声明 ≡ 默认 path url).
+export function declaredFieldKeys(text) {
+  const keys = [];
+  for (const name of declNames(text)) {
+    const def = lookupFieldName(name);
+    if (def && !keys.includes(def.key)) keys.push(def.key);
+  }
+  return keys;
+}
+
+// 空声明 ≡ 默认两列, 但 chips 把它显示成「已选」. 插入前先写成实打实的文本,
+// 否则点一个未选中的列会静静地弄丢高亮着的 path / url.
+export function materializeFormatDecl(text) {
+  const original = String(text == null ? "" : text);
+  return original.split(DECL_SEPARATORS).some(Boolean) ? original : DEFAULT_FORMAT;
+}
+
+// 从声明里移除一个字段 (chips 再次点击已选中的列时走这里).
+// 不在声明里的字段原样返回, 不做无谓改写; 未知列名原样保留, 让声明错误继续可见.
+// 必填列 (url / path) 也允许移除 —— 交给 parseFormatDecl 报「缺少必填字段」,
+// 比一个点了没反应的 chip 更容易懂.
+export function removeFormatField(text, key) {
+  const original = String(text == null ? "" : text);
+  const def = BY_KEY.get(key);
+  if (!def) return original;
+  const names = declNames(original);
+  const kept = names.filter(name => lookupFieldName(name) !== def);
+  if (kept.length === names.length) return original;
+  return kept.join(" ");
+}
+
 // 解析「导入格式(列声明)」.
 // 返回 { fields, error }: 成功时 fields 为 FIELD_DEFS 条目数组 (已去重且必填齐全),
 // 失败时 fields 为 null, error 为可直接展示的中文原因.
 export function parseFormatDecl(text) {
-  const raw = String(text == null ? "" : text).trim();
-  // 英文逗号 / 中文逗号 / 任意空白 都是分隔符
-  const names = raw ? raw.split(/[,，\s]+/).filter(Boolean) : [];
-  // 只有分隔符 (如 ",,") 视同空声明
-  const effective = names.length ? names : DEFAULT_FORMAT.split(/\s+/);
-
   const fields = [];
   const seen = new Set();
-  for (const name of effective) {
-    const def = BY_CANONICAL.get(canonicalFieldName(name));
+  for (const name of declNames(text)) {
+    const def = lookupFieldName(name);
     if (!def) return { fields: null, error: `未知字段: ${name}` };
     if (seen.has(def.key)) return { fields: null, error: `字段重复: ${def.key}` };
     seen.add(def.key);

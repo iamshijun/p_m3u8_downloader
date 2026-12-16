@@ -142,6 +142,7 @@
               <li>列用空格或 Tab 分隔；含空格的值用双引号包裹，引号内支持 <code>\"</code> <code>\\</code> <code>\n</code> <code>\t</code>；空引号 <code>""</code> 表示跳过该列。</li>
               <li>布尔列要关掉表单里的勾选须显式写 <code>false</code>（留空 = 沿用表单）。</li>
               <li>列名大小写与 <code>-</code>/<code>_</code> 不敏感：<code>access-token</code> ≡ <code>access_token</code>；也认 <code>m3u8_input</code>、<code>upload</code>、<code>token</code>、<code>ondup</code> 等别名。</li>
+              <li>下方字段标签是开关：点一下把该列插入到光标处，已选的（高亮）再点一下就从声明里移除。必填的 <code>path</code> <code>url</code> 也能移除，但移除后格式会报「缺少必填字段」。</li>
               <li>格式里必须含 <code>path</code> 与 <code>url</code>；未知列名、重复列名会直接报错，不会提交。</li>
               <li><code>headers</code> 不支持逐行指定，只取表单值（不同站点请分批导入）。</li>
               <li>token 优先级：行内 <code>access_token</code> &gt; 表单里的 token &gt; <code>.env</code> 的 <code>ACCESS_TOKEN</code>（兜底）。</li>

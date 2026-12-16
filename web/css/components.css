@@ -299,6 +299,18 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   color: var(--text);
   border-color: var(--text);
 }
+/* 已选中的列: 反色高亮; hover 变红 = 再点一下就是移除 */
+.chips .chip.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+.chips .chip.on:hover {
+  background: var(--err);
+  border-color: var(--err);
+  color: #fff;
+}
 
 /* 批量导入: 「详细说明」折叠面板 (原生 details, 点击展开; 面板浮在内容上方) */
 .import-intro {
