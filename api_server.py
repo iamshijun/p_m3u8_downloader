@@ -76,6 +76,7 @@ from pydantic import BaseModel, Field
 
 from m3u8_downloader import (
     BaseHook,
+    DownloadCancelled,
     DownloadConfig,
     HookContext,
     HTTPClient,
@@ -310,12 +311,9 @@ class BatchDownloadRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class _Cancelled(BaseException):
-    """用于中断下载的信号异常.
-
-    继承 BaseException 而非 Exception, 以绕过 m3u8_downloader
-    在分片下载中的 `except Exception` 重试逻辑, 使其快速传播终止.
-    """
+# 取消信号与下载器/pan_upload 共用同一个类型: 任一层检测到 cancel_event 都能抛它,
+# 外层统一 except _Cancelled 收尾 (BaseException 派生, 绕过 except Exception 重试).
+_Cancelled = DownloadCancelled
 
 
 class CancelHook(BaseHook):
@@ -420,6 +418,7 @@ class Task:
     result: Optional[str] = None
     size: Optional[int] = None
     error: Optional[str] = None
+    last_event: Optional[str] = None
     created_at: float = field(default_factory=time.time)
     started_at: Optional[float] = None
     finished_at: Optional[float] = None
@@ -438,6 +437,7 @@ class Task:
         历史有上限, 队列为有界队列; 慢消费/满队列时丢弃事件, 防止内存无限增长."""
         event.setdefault("ts", time.time())
         event["task_id"] = self.id
+        self.last_event = event.get("type")
         with self._lock:
             self._history.append(event)
             while len(self._history) > HISTORY_MAX:
@@ -555,6 +555,10 @@ def _fail_task(
         stage: 失败阶段标记 (如 "preflight"), 会随 status 事件一起推给前端
         exc: 触发失败的异常; 传了就在日志里附完整 traceback
     """
+    # 任务已被取消/已进终态时, 迟到的失败不再覆盖 cancelled 状态
+    if task.status is TaskStatus.CANCELLED or task.status.is_terminal:
+        log(f"[*] 任务 {task.id} 已是终态 ({task.status.value}), 忽略后续失败: {message}")
+        return
     task.error = message
     where = f" ({stage})" if stage else ""
     log(f"[!] 任务 {task.id} 失败{where}: {message}")
@@ -587,10 +591,14 @@ def _upload_token_source(upload: Optional["UploadConfig"]) -> Optional[str]:
 def _run_preflight(hook_type: str, token: str, task: Optional[Task] = None) -> dict:
     """上传预检: 根据后端类型执行认证/连通性检查 (统一走 m3u8_downloader.upload_preflight).
 
-    传 task 时把重试过程通过事件流上报给前端 (preflight_retry).
+    传 task 时把重试过程通过事件流上报给前端 (preflight_retry),
+    并把 cancel_event 传下去, 预检重试退避期间取消也能立即退出.
     """
     on_retry = None
+    cancel_event = None
     if task is not None:
+        cancel_event = task.cancel_event
+
         def on_retry(attempt, total, delay, error):
             task.emit({
                 "type": "preflight_retry",
@@ -599,7 +607,7 @@ def _run_preflight(hook_type: str, token: str, task: Optional[Task] = None) -> d
                 "delay": delay,
                 "message": str(error),
             })
-    return upload_preflight(hook_type, token, on_retry=on_retry)
+    return upload_preflight(hook_type, token, on_retry=on_retry, cancel_event=cancel_event)
 
 
 class TaskManager:
@@ -674,8 +682,6 @@ class TaskManager:
             task: Task = info["task"]
             tid = info["task_id"]
             reg = registry.get(tid)
-            with task._lock:
-                last_event = task._history[-1].get("type") if task._history else None
             rows.append({
                 "task_id": tid,
                 "input": info["input"],
@@ -683,7 +689,8 @@ class TaskManager:
                 "stage": info["stage"],
                 # 最后一个事件类型能提示卡在哪个阶段: 只有 start = 拉取/解析 m3u8,
                 # 有 playlist = 下载分片, all_downloaded = 合并中, preflight = 预检中
-                "last_event": last_event,
+                # 用 task.last_event 而不是 _history[-1]: DELETE 会清空 history
+                "last_event": task.last_event,
                 "started_at": info["started_at"],
                 "elapsed_seconds": round(now - info["started_at"], 1),
                 "registry_status": reg.status.value if reg else None,
@@ -834,6 +841,7 @@ class TaskManager:
                     keep_temp=req.keep_temp,
                     tmp_dir=tmp_dir,
                     quiet=True,
+                    cancel_event=task.cancel_event,
                 ),
                 ProgressHook(task),
             ]
@@ -850,6 +858,9 @@ class TaskManager:
                 self._mark_active(task, "preflight")
                 try:
                     quota = _run_preflight(upload_cfg.type, token, task)
+                except _Cancelled:
+                    task.set_status(TaskStatus.CANCELLED, reason="预检中取消")
+                    return
                 except Exception as e:
                     _fail_task(task, f"上传预检失败: {e}", stage="preflight", exc=e)
                     return
@@ -867,6 +878,7 @@ class TaskManager:
                     ondup=upload_cfg.ondup,
                     max_retries=upload_cfg.max_retries,
                     delete_after_upload=upload_cfg.delete_after_upload,
+                    cancel_event=task.cancel_event,
                 ))
 
             config = DownloadConfig(
@@ -889,6 +901,7 @@ class TaskManager:
                 config=config,
                 http_client=http,
                 hooks=hooks,
+                cancel_event=task.cancel_event,
             )
 
             self._mark_active(task, "downloading")
@@ -910,6 +923,10 @@ class TaskManager:
         except SystemExit as e:
             _fail_task(task, f"下载器退出: {e}")
         except Exception as e:
+            # 取消请求已经生效时, 阻塞阶段的网络异常不会再覆盖 cancelled 状态
+            if task.cancel_event.is_set() or task.status is TaskStatus.CANCELLED:
+                task.set_status(TaskStatus.CANCELLED, reason="运行中取消")
+                return
             # str(e) 可能为空 (如无参的 ConnectionResetError()), 退回类型名,
             # 避免前端只显示一个空白的"错误"
             _fail_task(task, str(e) or f"{type(e).__name__} (无错误信息)", exc=e)

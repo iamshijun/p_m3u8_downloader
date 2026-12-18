@@ -186,12 +186,28 @@ def _do_upload_raw(local_path: Path, remote_path: str, token: str, ondup: str) -
     return result
 
 
+def _check_cancel(cancel_event) -> None:
+    """取消已请求时抛出 DownloadCancelled (与下载器/API 同一个取消信号)."""
+    if cancel_event is not None and cancel_event.is_set():
+        from m3u8_downloader import DownloadCancelled
+        raise DownloadCancelled()
+
+
+def _sleep_or_cancel(cancel_event, seconds: float) -> None:
+    if cancel_event is not None:
+        if cancel_event.wait(seconds):
+            _check_cancel(cancel_event)
+    else:
+        time.sleep(seconds)
+
+
 def _upload_with_retry(
     local_path: Path,
     remote_path: str,
     token: str,
     ondup: str,
     max_retries: int,
+    cancel_event=None,
 ) -> dict:
     """Upload a single file with exponential-backoff retry.
 
@@ -199,13 +215,14 @@ def _upload_with_retry(
     """
     last_error = None
     for attempt in range(max_retries + 1):
+        _check_cancel(cancel_event)
         if attempt > 0:
             delay = 2 ** (attempt - 1)
             log_tqdm(
                 f"  [retry {attempt}/{max_retries}] {local_path.name} "
                 f"(wait {delay}s)"
             )
-            time.sleep(delay)
+            _sleep_or_cancel(cancel_event, delay)
         try:
             return _do_upload_raw(local_path, remote_path, token, ondup)
         except (httpx.HTTPStatusError, httpx.RequestError, RuntimeError, OSError) as e:
@@ -232,6 +249,7 @@ def upload_file(
     max_retries: int,
     max_size: int | None = None,
     delete_after_upload: bool = True,
+    cancel_event=None,
 ) -> dict:
     """Upload a single file to Baidu Yunpan (with retry)."""
     local = Path(local_path)
@@ -260,7 +278,7 @@ def upload_file(
     if max_retries > 0:
         log(f"Retries:   {max_retries}")
 
-    result = _upload_with_retry(local, remote_path, token, ondup, max_retries)
+    result = _upload_with_retry(local, remote_path, token, ondup, max_retries, cancel_event=cancel_event)
 
     log("Upload successful!")
     log(f"  fs_id: {result.get('fs_id', 'N/A')}")
@@ -313,6 +331,7 @@ def _do_upload_bytes(data: bytes, filename: str, remote_path: str, token: str, o
 def _upload_bytes_with_retry(
     data: bytes, filename: str, remote_path: str,
     token: str, ondup: str, max_retries: int,
+    cancel_event=None,
 ) -> dict:
     """Upload raw bytes with exponential-backoff retry.
 
@@ -320,13 +339,14 @@ def _upload_bytes_with_retry(
     """
     last_error = None
     for attempt in range(max_retries + 1):
+        _check_cancel(cancel_event)
         if attempt > 0:
             delay = 2 ** (attempt - 1)
             log_tqdm(
                 f"  [retry {attempt}/{max_retries}] {filename} "
                 f"(wait {delay}s)"
             )
-            time.sleep(delay)
+            _sleep_or_cancel(cancel_event, delay)
         try:
             return _do_upload_bytes(data, filename, remote_path, token, ondup)
         except (httpx.HTTPStatusError, httpx.RequestError, RuntimeError, OSError) as e:
@@ -344,10 +364,12 @@ def upload_bytes(
     token: str,
     ondup: str,
     max_retries: int,
+    cancel_event=None,
 ) -> dict:
     """Upload raw bytes to Baidu Yunpan (with retry)."""
     return _upload_bytes_with_retry(
-        data, filename, remote_path, token, ondup, max_retries
+        data, filename, remote_path, token, ondup, max_retries,
+        cancel_event=cancel_event,
     )
 
 
@@ -429,6 +451,7 @@ def preflight_check(
     timeout: float = 10.0,
     max_retries: int = PREFLIGHT_RETRIES,
     on_retry: Optional[Callable[[int, int, float, Exception], None]] = None,
+    cancel_event=None,
 ) -> dict:
     """Pre-flight check: validate Baidu access_token via the quota API.
 
@@ -464,6 +487,7 @@ def preflight_check(
 
     last_error: Optional[PreflightError] = None
     for attempt in range(max_retries + 1):
+        _check_cancel(cancel_event)
         if attempt > 0:
             delay = PREFLIGHT_BACKOFF_BASE * (2 ** (attempt - 1))
             if on_retry is not None:
@@ -471,7 +495,7 @@ def preflight_check(
                     on_retry(attempt, max_retries, delay, last_error)
                 except Exception:
                     pass          # 上报失败不影响预检本身
-            time.sleep(delay)
+            _sleep_or_cancel(cancel_event, delay)
         try:
             return _preflight_once(token, timeout)
         except PreflightTransientError as e:

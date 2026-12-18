@@ -23,9 +23,10 @@ import shutil
 import struct
 import sys
 import tempfile
+import threading
 import time
 from abc import ABC
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from typing import Optional, Union
 from urllib.parse import urljoin, urlparse
@@ -343,6 +344,14 @@ class HTTPClient:
         return result
 
 
+class DownloadCancelled(BaseException):
+    """取消信号: 在阻塞阶段/重试等待/合并循环中检查 cancel_event 后抛出.
+
+    继承 BaseException 而非 Exception, 绕过下载器的 `except Exception` 重试逻辑,
+    让取消能快速传播到调用方 (与 api_server._Cancelled 是同一个类型).
+    """
+
+
 # ---------------------------------------------------------------------------
 # Hook system
 # ---------------------------------------------------------------------------
@@ -414,6 +423,8 @@ class SegmentMergeHook(BaseHook):
     tmp_dir → hls媒体片段临时目录 
     """
 
+    cancel_event = None  # 子类/__new__ 绕过 __init__ 时的缺省值
+
     def __init__(
         self,
         output: str,
@@ -421,6 +432,7 @@ class SegmentMergeHook(BaseHook):
         keep_temp: bool = False,
         tmp_dir: Optional[str] = None,
         quiet: bool = False,
+        cancel_event: Optional[threading.Event] = None,
     ):
         self.output = output
         self.merge = merge
@@ -428,12 +440,18 @@ class SegmentMergeHook(BaseHook):
         self.tmp_dir = tmp_dir
         self.quiet = quiet
         self._m3u8_file: Optional[str] = None
+        self.cancel_event = cancel_event
+
+    def _check_cancel(self) -> None:
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise DownloadCancelled()
 
     def set_m3u8_source_path(self, path: str) -> None:
         """设置 m3u8 源文件路径, 用于 no-merge 模式下拷贝到分片目录."""
         self._m3u8_file = path
 
     def on_all_downloaded(self, ctx: HookContext) -> None:
+        self._check_cancel()
         if self.merge:
             self._do_merge(ctx.tmp_dir, ctx.playlist.segments)
         else:
@@ -446,14 +464,22 @@ class SegmentMergeHook(BaseHook):
         with ProgressBar(total=len(segments), desc="合并进度", unit="seg", quiet=self.quiet) as pbar:
             with open(self.output, "wb") as outfile:
                 for seg in segments:
+                    self._check_cancel()
                     path = os.path.join(tmp_dir, SEGMENT_FILENAME_TPL.format(seg.index))
                     if os.path.exists(path):
+                        # 分块复制而不是 copyfileobj: 大文件合并期间也能响应取消
                         with open(path, "rb") as infile:
-                            shutil.copyfileobj(infile, outfile)
+                            while True:
+                                self._check_cancel()
+                                chunk = infile.read(1024 * 1024)
+                                if not chunk:
+                                    break
+                                outfile.write(chunk)
                     pbar.update(1)
 
     def _keep_segments(self, tmp_dir: str) -> None:
         """保留分片: 将临时目录重命名并拷贝 m3u8文件."""
+        self._check_cancel()
         #  m3u8 源文件路径通过 set_m3u8_source_path 注入
         m3u8_src: Optional[str] = self._m3u8_file
         m3u8_dest = os.path.join(tmp_dir, "playlist.m3u8")
@@ -489,6 +515,8 @@ class UploadHook(BaseHook, ABC):
 class YunpanUploadHook(UploadHook):
     """百度云盘上传钩子: 每下载完一个分片就上传到百度云盘."""
 
+    cancel_event = None  # __new__ 绕过 __init__ 时的缺省值
+
     def __init__(
         self,
         token: str,
@@ -496,12 +524,14 @@ class YunpanUploadHook(UploadHook):
         ondup: str = "overwrite",
         max_retries: int = 3,
         delete_after_upload: bool = True,
+        cancel_event: Optional[threading.Event] = None,
     ):
         self.token = token
         self.remote_prefix = remote_prefix.rstrip("/")
         self.ondup = ondup
         self.max_retries = max_retries
         self.delete_after_upload = delete_after_upload
+        self.cancel_event = cancel_event
         try:
             from pan_upload import upload_file,upload_bytes
             self.upload_file = upload_file
@@ -510,7 +540,12 @@ class YunpanUploadHook(UploadHook):
             log(f"[!] 无法导入 yunpan_hls")
             raise
 
+    def _check_cancel(self) -> None:
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise DownloadCancelled()
+
     def on_playlist_parsed(self, ctx: HookContext):
+        self._check_cancel()
         # playlist.m3u8 始终写完整清单: --segments 分批下载时, 每次只用本批分片
         # 生成会覆盖远端已累计的完整清单 (分片文件名按原始序号, 各批次互相兼容)
         playlist = ctx.full_playlist or ctx.playlist
@@ -522,11 +557,13 @@ class YunpanUploadHook(UploadHook):
         self._do_upload_bytes(content.encode("utf-8"), "playlist.m3u8", f"{self.remote_prefix}/playlist.m3u8")
 
     def on_segment(self, ctx: HookContext) -> None:
+        self._check_cancel()
         remote_path = f"{self.remote_prefix}/{os.path.basename(ctx.filepath)}"
         self._do_upload(ctx.filepath, remote_path)
 
     def on_segment_data(self, ctx: HookContext) -> None:
         """不落地模式: 直接上传 bytes."""
+        self._check_cancel()
         remote_path = f"{self.remote_prefix}/{SEGMENT_FILENAME_TPL.format(ctx.segment_index)}"
         self._do_upload_bytes(ctx.data, ctx.filename, remote_path)
 
@@ -539,6 +576,7 @@ class YunpanUploadHook(UploadHook):
                 ondup=self.ondup,
                 max_retries=self.max_retries,
                 delete_after_upload=self.delete_after_upload,
+                cancel_event=self.cancel_event,
             )
             log(f"[*] 上传成功: {remote_path} (fs_id={result.get('fs_id', '?')})")
         except Exception as e:
@@ -553,6 +591,7 @@ class YunpanUploadHook(UploadHook):
                 token=self.token,
                 ondup=self.ondup,
                 max_retries=self.max_retries,
+                cancel_event=self.cancel_event,
             )
             #log(f"[*] 上传成功: {remote_path} (fs_id={result.get('fs_id', '?')})")
         except Exception as e:
@@ -569,6 +608,7 @@ def upload_preflight(
     token: str = "",
     max_retries: int = 3,
     on_retry=None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> dict:
     """上传预检: 下载开始前校验上传后端凭证.
 
@@ -585,6 +625,7 @@ def upload_preflight(
             token=token,
             max_retries=max_retries,
             on_retry=on_retry or _print_preflight_retry,
+            cancel_event=cancel_event,
         )
     raise ValueError(f"Unknown upload hook type: {hook_type}")
 
@@ -707,9 +748,11 @@ class M3U8Downloader:
         config: DownloadConfig,
         http_client: Optional[HTTPClient] = None,
         hooks: Optional[list[BaseHook]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ):
         self.config = config
         self.http = http_client or HTTPClient()
+        self._cancel_event = cancel_event
 
         # 默认注册合并钩子 (除非 no_merge)
         if hooks is None:
@@ -719,6 +762,7 @@ class M3U8Downloader:
                 keep_temp=config.keep_temp,
                 tmp_dir=config.tmp_dir,
                 quiet=config.quiet,
+                cancel_event=cancel_event,
             )]
         self.hooks = hooks
 
@@ -731,6 +775,24 @@ class M3U8Downloader:
         self._tmp_m3u8_path: Optional[str] = None
         # 本次运行是否真的使用了临时目录 (只有用到才需要在 _cleanup 里删)
         self._tmp_dir_in_use = False
+
+    def _check_cancel(self) -> None:
+        """在阻塞阶段/重试等待/合并循环中检查取消标志.
+
+        取消不只依赖 Hook 回调点: 拉 m3u8 / 加载密钥 / 等分片完成 / 重试 / 合并
+        这些阶段也要能立即退出, 否则任务已 cancelled (可 DELETE) 但线程仍占着
+        worker slot, 新任务只能排队 pending.
+        """
+        if self._cancel_event is not None and self._cancel_event.is_set():
+            raise DownloadCancelled()
+
+    def _sleep_or_cancel(self, seconds: float) -> None:
+        """重试退避等待, 期间被取消则立即抛出."""
+        if self._cancel_event is not None:
+            if self._cancel_event.wait(seconds):
+                raise DownloadCancelled()
+        else:
+            time.sleep(seconds)
 
     # -- public API ----------------------------------------------------------
 
@@ -857,9 +919,11 @@ class M3U8Downloader:
 
     def _fetch_playlist(self) -> M3U8Playlist:
         """获取 m3u8 内容 (支持 URL 或本地文件) 并解析."""
+        self._check_cancel()
         if urlparse(self.config.m3u8_source).scheme in ("http", "https"):
             log(f"[*] 下载 m3u8 文件: {self.config.m3u8_source}")
             content = self.http.get_text(self.config.m3u8_source, max_bytes=MAX_PLAYLIST_BYTES)
+            self._check_cancel()
             if self.config.no_disk:
                 # 不落盘模式: 不在磁盘上留 m3u8 副本 (没有消费者)
                 return self._parse_playlist(content)
@@ -893,9 +957,11 @@ class M3U8Downloader:
         # 先确保 base_url 已解析 (用于拼接变体 URI)
         self._resolve_base_url()
         variant_url = self._resolve_url(best.uri)
+        self._check_cancel()
         log(f"[*] 获取变体 m3u8: {variant_url}")
 
         content = self.http.get_text(variant_url, max_bytes=MAX_PLAYLIST_BYTES)
+        self._check_cancel()
 
         # 用变体 m3u8 内容替换 _tmp_m3u8_path (供 no-merge 模式拷贝 playlist.m3u8)
         # 不落盘模式不需要磁盘副本
@@ -1172,12 +1238,14 @@ class M3U8Downloader:
         key_cache: dict[str, bytes] = {}
 
         for seg in playlist.segments:
+            self._check_cancel()
             if seg.key is None:
                 continue
             if seg.key.key_uri not in key_cache:
                 key_url = self._resolve_url_with_token(seg.key.key_uri)
                 log(f"[*] 下载密钥: {key_url}")
                 key_cache[seg.key.key_uri] = self.http.get(key_url)
+                self._check_cancel()
             seg.key.key_data = key_cache[seg.key.key_uri]
 
             if seg.key.iv is None:
@@ -1193,6 +1261,7 @@ class M3U8Downloader:
         shutdown(wait=True) 等待全部任务跑完 (那会让取消后仍把整份列表下载完,
         CPU/带宽持续被打满). 改为手动管理, finally 中取消未执行的分片并不等待.
         """
+        self._check_cancel()
         urls = [self._resolve_url(seg.uri) for seg in playlist.segments]
         log(f"[*] 开始下载 (并发数: {self.config.workers})...")
 
@@ -1206,6 +1275,7 @@ class M3U8Downloader:
         try:
             with ProgressBar(total=total, desc="下载进度", unit="seg", quiet=self.config.quiet) as pbar:
                 for i, url in enumerate(urls):
+                    self._check_cancel()
                     seg = playlist.segments[i]
                     # 统一为6位的seg片段标识, 按原始序号命名 (--segments 过滤后不重排)
                     dest = os.path.join(self.config.tmp_dir, SEGMENT_FILENAME_TPL.format(seg.index))
@@ -1213,17 +1283,24 @@ class M3U8Downloader:
                         self._download_segment_task, url, dest, seg.index, seg, seg.key
                     )] = i
 
-                for future in as_completed(futures):
-                    idx, filepath, status = future.result()  # idx 为原始序号
-                    if status == "ok":
-                        success += 1
-                        paths[futures[future]] = filepath
-                    else:
-                        fail += 1
-                        pbar.write(f"  [!] 片段 {idx} ({playlist.segments[futures[future]].uri}): {status}")
+                # 轮询等待而不是 as_completed 无限阻塞: 所有在飞的分片都卡在网络请求时,
+                # as_completed 一个也不会返回, 取消标志永远不会被看到, 主线程 (worker slot)
+                # 就一直挂着. 改成 0.25s 轮询, 取消后主线程立刻退出并释放 slot.
+                pending = set(futures)
+                while pending:
+                    self._check_cancel()
+                    done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        idx, filepath, status = future.result()  # idx 为原始序号
+                        if status == "ok":
+                            success += 1
+                            paths[futures[future]] = filepath
+                        else:
+                            fail += 1
+                            pbar.write(f"  [!] 片段 {idx} ({playlist.segments[futures[future]].uri}): {status}")
 
-                    if not pbar.update(1):
-                        pbar.log_progress(success + fail, total, success, fail)
+                        if not pbar.update(1):
+                            pbar.log_progress(success + fail, total, success, fail)
         finally:
             # 关键: 不等待执行器排干. 已提交未执行的分片直接取消(不再下载),
             # 正在执行的至多 workers 个线程跑完当前分片后自然退出 (取消时它们
@@ -1248,8 +1325,10 @@ class M3U8Downloader:
         """下载单个片段, 失败自动重试, 支持解密 + on_segment hook."""
         attempts = max(1, self.config.retries)  # 0 表示只尝试一次, 而不是一次都不试
         for attempt in range(attempts):
+            self._check_cancel()
             try:
                 raw = self.http.get(url)
+                self._check_cancel()
                 if key_info is not None:
                     raw = self._decrypt(raw, key_info)
                 with open(dest, "wb") as f:
@@ -1264,7 +1343,7 @@ class M3U8Downloader:
             except Exception as e:
                 if attempt == attempts - 1:
                     return (index, "", f"失败: {e}")
-                time.sleep(1 * (attempt + 1))
+                self._sleep_or_cancel(1 * (attempt + 1))
         return (index, "", "unknown error")
 
     def _download_segments_no_disk(self, playlist: M3U8Playlist) -> None:
@@ -1273,6 +1352,7 @@ class M3U8Downloader:
         取消/异常时立即放弃剩余分片, 理由同 _download_segments (否则取消后
         整份列表仍会全部下载+解密+上传, CPU/带宽持续被打满).
         """
+        self._check_cancel()
         urls = [self._resolve_url(seg.uri) for seg in playlist.segments]
         log(f"[*] 开始不落地下载 (并发数: {self.config.workers})...")
         total = len(playlist)
@@ -1284,21 +1364,26 @@ class M3U8Downloader:
         try:
             with ProgressBar(total=total, desc="下载&上传", unit="seg", quiet=self.config.quiet) as pbar:
                 for i, url in enumerate(urls):
+                    self._check_cancel()
                     seg = playlist.segments[i]
                     futures[executor.submit(
                         self._download_and_feed, url, seg.index, seg, seg.key
                     )] = i
 
-                for future in as_completed(futures):
-                    idx, status = future.result()  # idx 为原始序号
-                    if status == "ok":
-                        success += 1
-                    else:
-                        fail += 1
-                        pbar.write(f"  [!] 片段 {idx} ({playlist.segments[futures[future]].uri}): {status}")
+                pending = set(futures)
+                while pending:
+                    self._check_cancel()
+                    done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        idx, status = future.result()  # idx 为原始序号
+                        if status == "ok":
+                            success += 1
+                        else:
+                            fail += 1
+                            pbar.write(f"  [!] 片段 {idx} ({playlist.segments[futures[future]].uri}): {status}")
 
-                    if not pbar.update(1):
-                        pbar.log_progress(success + fail, total, success, fail)
+                        if not pbar.update(1):
+                            pbar.log_progress(success + fail, total, success, fail)
         finally:
             # 不等待执行器排干, 取消/异常时剩余分片不再下载
             for fut in futures:
@@ -1318,8 +1403,10 @@ class M3U8Downloader:
         """下载 + 解密 + on_segment_data (不写磁盘)."""
         attempts = max(1, self.config.retries)  # 0 表示只尝试一次, 而不是一次都不试
         for attempt in range(attempts):
+            self._check_cancel()
             try:
                 raw = self.http.get(url)
+                self._check_cancel()
                 if key_info is not None:
                     raw = self._decrypt(raw, key_info)
                 filename = os.path.basename(urlparse(url).path) or SEGMENT_FILENAME_TPL.format(index)
@@ -1332,7 +1419,7 @@ class M3U8Downloader:
             except Exception as e:
                 if attempt == attempts - 1:
                     return (index, f"失败: {e}")
-                time.sleep(1 * (attempt + 1))
+                self._sleep_or_cancel(1 * (attempt + 1))
         return (index, "unknown error")
 
     # -- decrypt -------------------------------------------------------------
