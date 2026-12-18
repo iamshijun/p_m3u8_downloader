@@ -450,9 +450,44 @@ function loadImportFile(file) {
   reader.readAsText(file);
 }
 
+function stripBom(text) {
+  return text.charAt(0) === "\ufeff" ? text.slice(1) : text;
+}
+
+// 浮在导入文本框边上的「粘贴」按钮: 读剪贴板、**替换**整段内容 (不自动提交).
+// 剪贴板 API 只在 https / localhost 下可用, 读不到就明确让用户手贴 Ctrl+V.
+function initPasteButton() {
+  const btn = $("btnImportPaste"), input = $("importText"), msg = $("importPasteError");
+  const showErr = (text) => { msg.textContent = text; msg.style.display = ""; };
+  const hideErr = () => { msg.textContent = ""; msg.style.display = "none"; };
+  btn.addEventListener("click", () => {
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      showErr("这个浏览器/打开方式不给读剪贴板，请手动 Ctrl+V。");
+      return;
+    }
+    navigator.clipboard.readText().then((text) => {
+      text = stripBom(String(text || ""));
+      if (!text.trim()) {
+        showErr("剪贴板里没有文本。");
+        return;
+      }
+      hideErr();
+      input.value = text;  // 替换而非追加
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+      updateImportPreview();  // 整段替换是离散动作, 与「选择 .txt 文件」一样立即校验出结果
+    }, () => {
+      showErr("浏览器没给读剪贴板的权限，点地址栏旁的允许后重试，或手动 Ctrl+V。");
+    });
+  });
+  input.addEventListener("input", hideErr);  // 用户手动改了内容, 旧的粘贴报错就该消失
+}
+
 function openImportModal() {
   $("importResult").style.display = "none";
   $("importResult").innerHTML = "";
+  $("importPasteError").textContent = "";
+  $("importPasteError").style.display = "none";
   updateImportPreview();
   $("importModal").style.display = "flex";
   $("importText").focus();
@@ -532,6 +567,7 @@ export function bindPage() {
   $("btnExportOk").addEventListener("click", exportTasks);
   $("btnExportCancel").addEventListener("click", closeExportModal);
   $("btnCancelPending").addEventListener("click", cancelAllPending);
+  initPasteButton();
   $("btnImport").addEventListener("click", openImportModal);
   $("btnImportCancel").addEventListener("click", closeImportModal);
   $("btnImportOk").addEventListener("click", importTasks);

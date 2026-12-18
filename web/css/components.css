@@ -357,3 +357,42 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   border-radius: 3px;
   color: var(--text);
 }
+
+/* ---- 输入框浮块:贴在文本框边缘的小按钮,悬停或聚焦才浮出 ---- */
+.float-wrap {
+  position: relative;
+}
+
+.float-seg {
+  position: absolute;
+  top: 8px;
+  right: 14px;            /* 让开 textarea 自己的滚动条 */
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--muted);
+  font-family: inherit;
+  font-weight: 400;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s ease, color .12s ease, background .12s ease;
+}
+
+.float-seg svg { display: block; flex: none; }
+.float-seg:hover { color: var(--accent); background: var(--ink); }
+
+.float-wrap:hover .float-seg,
+.float-wrap:focus-within .float-seg {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 右边留出浮块的位置,文字不从按钮底下钻过去 */
+.float-wrap--text textarea { padding-right: 82px; }
