@@ -33,7 +33,7 @@ from tqdm import tqdm
 
 
 # ── Constants ──────────────────────────────────────────────────────────────
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
 DEFAULT_REMOTE_PREFIX = "/apps/asitanokibou/movies"
 UPLOAD_URL = "https://d.pcs.baidu.com/rest/2.0/pcs/file"
